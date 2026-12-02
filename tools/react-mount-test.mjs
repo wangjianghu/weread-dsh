@@ -375,6 +375,29 @@ try {
   console.log('[对账提示 ①本地偏多]', s6a ? '✓ 25 本全是「本地 > 服务端」→ 不再提示「可能漏采」' : '✗ 仍提示漏采');
   console.log('[对账提示 ②少于/混合/旧宿主]', s6b && s6c && s6f ? '✓ 少于 → 漏采；混合 → 两类各说；旧宿主无计数 → 按明细 / 原文案' : `✗ 少于 ${s6b} 混合 ${s6c} 旧宿主 ${s6f}`);
   console.log('[对账提示 ③截断/多语言]', s6e && s6g ? '✓ 明细截断到 50 条后仍按全量数报「5 本漏采、60 本偏多」；英 / 繁句子接线正确' : `✗ 截断 ${s6e} 多语言 ${s6g}`);
+  // v1.9.24 设置页脚注：版本 · GitHub（标志 + 名称，不显示完整地址）· ★ Star 引导——两个链接都指向仓库页（新窗口、不带 referrer），三语文案各自接上
+  {
+    let r13;
+    await act(async () => { r13 = create(React.createElement(EB, null, React.createElement(App))); await wait(60); });
+    const tab13 = r13.root.findAll((n2) => n2.type === 'button', { deep: true }).find((n2) => (n2.children ?? []).some((c) => String(c).includes('设置')));
+    await act(async () => { tab13.props.onClick(); await wait(40); });
+    const links = r13.root.findAll((n2) => n2.type === 'a' && String(n2.props.className ?? '').includes('wr-foot-link'), { deep: true });
+    const REPO = 'https://github.com/wangjianghu/weread-dsh'; // 钉死：脚注的链接必须通向项目仓库
+    const s7 = links.length === 2 && links.every((a) => a.props.href === REPO && a.props.target === '_blank' && /noreferrer/u.test(String(a.props.rel)))
+      && links[0].children.at(-1) === 'GitHub' && links[0].children[0]?.type === 'svg' && String(links[0].children[0]?.props['aria-hidden']) === 'true' && links[0].children[0]?.children[0]?.props.d?.length === 571 && links[0].children[0]?.children[0]?.props.d?.startsWith('M8 0c4.42 0 8 3.58 8 8') === true && links[1].children.join('') === `★ ${W_.t.footStar}` && W_.t.footStar === '觉得好用？点个 Star'
+      && W_.T_EN.footStar === 'Find it useful? Leave a star' && W_.T_ZH_TW.footStar === '覺得好用？點個 Star'
+      && [W_.t.footRepoTip, W_.T_EN.footRepoTip, W_.T_ZH_TW.footRepoTip].join('|') === '项目主页（GitHub，在浏览器中打开）|Project home on GitHub (opens in your browser)|專案首頁（GitHub，在瀏覽器中開啟）';
+    console.log('[设置页脚注 ①链接与三语]', s7 ? '✓ 版本 · GitHub（标志 + 名称）· ★ Star：两个链接都指向仓库页（新窗口、noreferrer），简 / 繁 / 英文案接线正确' : `✗ ${links.length} 个脚注链接`);
+    // 吸底（用户需求「始终在第一屏可见」）：脚注在滚动区 .wr-body 之外，是 .wr-root 的最后一个子元素
+    const foot = r13.root.findAll((n2) => n2.type === 'div' && String(n2.props.className ?? '').split(/\s+/u).includes('wr-foot'), { deep: true })[0];
+    const rootKids = foot?.parent?.children ?? [];
+    const body = rootKids.find((n2) => n2.type === 'div' && n2.props.className === 'wr-body');
+    const s7b = foot?.parent?.props.className === 'wr-root' && rootKids.length === 3 && rootKids[2] === foot && !!body
+      && body.findAll((n2) => String(n2.props.className ?? '').includes('wr-foot'), { deep: true }).length === 0;
+    console.log('[设置页脚注 ②吸底]', s7b ? '✓ 在滚动区之外、紧跟 .wr-body，是 .wr-root 的最后一个子元素——不必滚到最底就可见' : `✗ .wr-root 子元素 ${rootKids.length} 个`);
+    await act(async () => { r13.unmount(); await wait(20); });
+    if (!(s7 && s7b)) { console.error('✗ 设置页脚注存在失败项'); process.exitCode = 1; }
+  }
   stateOverride = null; fetchHook = origHook;
   if (!(s1a && s1b && s1c && s2 && s3 && s3b && s4 && s5 && s6a && s6b && s6c && s6e && s6f && s6g)) { console.error('✗ Skill 升级 / 对账提示存在失败项'); process.exitCode = 1; }
 } catch (e) { stateOverride = null; fetchHook = null; console.error('[Skill 升级检查崩溃]', e.stack.split('\n').slice(0, 8).join('\n')); process.exitCode = 1; }

@@ -1,6 +1,6 @@
-截图占位 / Screenshots placeholder
+README 配图 / Screenshots used by README.md
 
-请放入（Put here）: bookshelf.png / detail.png / insights.png / roaming.png / login.png / mcp.png
+overview.png · bookshelf.webp · bookshelf-tree.png · discover.png · roaming.png · ask-dsh.png · settings-integration.png · accounts.png
 
-放齐后取消 README.md「截图」章节的 HTML 注释即可显示。
-Once added, uncomment the screenshot table in README.md to display them.
+README 用 raw.githubusercontent.com 的绝对地址引用这些文件，npm 包里不包含它们。
+README references them by absolute raw URL; they are not part of the npm package.

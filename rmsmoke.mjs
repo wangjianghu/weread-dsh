@@ -296,7 +296,9 @@ try {
   if (titleRows < 7) { console.error(`  ✗ 设置页标题行数异常：${titleRows}（预期 ≥7 张卡片）`); process.exitCode = 1; }
   else console.log(`  ✓ 设置页 ${titleRows} 个模块 title 全部独占一行`);
   // v1.8.14 嵌套守卫：日志卡收尾曾多一个右括号，把数据与卸载卡+脚注挤出 grid 变全宽出血
-  // （真机截图裁切 1068px 宽实况）。grid 必须含全部 7 卡+版本脚注，wr-body 只含 grid。
+  // （真机截图裁切 1068px 宽实况）。grid 必须含全部 7 卡，wr-body 只含 grid。
+  // v1.9.24 吸底（用户需求「始终在第一屏可见」）：版本脚注不再在 grid 里——它是 wr-root 的最后一个子元素、
+  // 在 wr-body（滚动区）之外；grid 比以前少一个子元素属预期，脚注的位置在这里一并守住。
   const findByCls = (n, cls) => {
     if (!n || typeof n !== 'object') return [];
     let hits = [];
@@ -308,10 +310,12 @@ try {
   const bodies = findByCls(outS, 'wr-body');
   const gKids = grids[0]?.children?.filter((k) => k && typeof k === 'object').length ?? -1;
   const bKids = bodies[0]?.children?.filter((k) => k && typeof k === 'object').length ?? -1;
-  if (gKids !== 8 || bKids !== 1) {
-    console.error(`  ✗ 设置页嵌套破坏：grid 子元素=${gKids}（期望 8）body 子元素=${bKids}（期望 1）——卡片被挤出网格会全宽出血`);
+  const rKids = findByCls(outS, 'wr-root')[0]?.children?.filter((k) => k && typeof k === 'object') ?? [];
+  const footLast = rKids.length === 3 && rKids[1] === bodies[0] && rKids[2] === findByCls(outS, 'wr-foot')[0];
+  if (gKids !== 7 || bKids !== 1 || !footLast) {
+    console.error(`  ✗ 设置页嵌套破坏：grid 子元素=${gKids}（期望 7）body 子元素=${bKids}（期望 1）wr-root 子元素=${rKids.length}（期望 3，脚注在最后）——卡片被挤出网格会全宽出血`);
     process.exitCode = 1;
-  } else console.log('  ✓ 设置页嵌套完整（grid 8 子 / body 1 子，无卡片出血）');
+  } else console.log('  ✓ 设置页嵌套完整（grid 7 子 / body 1 子 / 脚注在 wr-root 末尾，无卡片出血）');
 } catch (e) { console.error('  ✗ 设置页结构守卫崩溃', e.message); process.exitCode = 1; }
 
 // v1.9.4 静态守卫：悬浮 icon 1.5×/翻书 loading 结构 + 全局同步条取消按钮接线

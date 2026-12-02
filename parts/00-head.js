@@ -382,6 +382,8 @@ window.__ModuleLoader__.load({
       forYou: '为你推荐', refreshBatch: '换一批', reason: '推荐理由',
       // App 壳（90-tail）
       apiWarnTip: (t, r) => `最近检测：${t} · ${r}`, rowConfig: '微信读书配置',
+      // v1.9.24 设置页脚注：GitHub 链接（标志 + 名称）与 Star 引导
+      footRepoTip: '项目主页（GitHub，在浏览器中打开）', footStar: '觉得好用？点个 Star',
     };
 
     // ---------- i18n（v1.2：zh / zh-TW / en 三语全量字典；zh-TW 缺键回退 zh，再无则键名） ----------
@@ -674,6 +676,8 @@ window.__ModuleLoader__.load({
       openReader: 'Open reader', viewDetail: 'Details',
       forYou: 'For you', refreshBatch: 'Shuffle', reason: 'Why recommended',
       apiWarnTip: (t, r) => `Last check: ${t} · ${r}`, rowConfig: 'WeRead settings',
+      // v1.9.24 settings-page footnote: the GitHub link (mark and name) and the Star prompt
+      footRepoTip: 'Project home on GitHub (opens in your browser)', footStar: 'Find it useful? Leave a star',
     };
     // 繁體中文（台灣慣用詞：設定/筆記/書架/漫遊/帳號/登入/掃碼/貼上/刪除/備份/下載；技術名詞保留原文）
     W.T_ZH_TW = {
@@ -964,6 +968,8 @@ window.__ModuleLoader__.load({
       openReader: '開啟閱讀', viewDetail: '詳情',
       forYou: '為你推薦', refreshBatch: '換一批', reason: '推薦理由',
       apiWarnTip: (t, r) => `最近檢測：${t} · ${r}`, rowConfig: '微信讀書設定',
+      // v1.9.24 設定頁腳註：GitHub 連結（標誌 + 名稱）與 Star 引導
+      footRepoTip: '專案首頁（GitHub，在瀏覽器中開啟）', footStar: '覺得好用？點個 Star',
     };
     W.lang = 'zh';
     // 缺键兜底：读取字典中不存在的键返回键名（回退链最后一环），已有键不受影响

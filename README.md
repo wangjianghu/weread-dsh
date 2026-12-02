@@ -8,23 +8,23 @@
 
 **它不只是「导出笔记」**：笔记落到本地 Markdown 后，插件通过 DSH 的插件机制把它们接进 AI 对话——模型每轮自动知道你在读什么，会话内可直接指挥同步/搜索/洞察，其他 Agent 宿主可经 MCP 复用同一份数据。见下文「AI 与 Agent 集成」「DSH 深度集成」。
 
-## 截图
+## 截图 / Screenshots
 
-> 📷 截图筹备中（Screenshots coming soon）。
+| 书架：同步状态与每本书的划线、笔记数 | 书架（树状视图） |
+|---|---|
+| <img src="https://raw.githubusercontent.com/wangjianghu/weread-dsh/main/assets/screenshots/bookshelf.webp" alt="书架" width="100%"> | <img src="https://raw.githubusercontent.com/wangjianghu/weread-dsh/main/assets/screenshots/bookshelf-tree.png" alt="书架的树状视图" width="100%"> |
 
-<!-- 首发后补齐：书架/笔记详情/阅读洞察/笔记漫游/登录/MCP 六图
-| 书架 | 笔记详情 |
-| --- | --- |
-| ![书架](assets/screenshots/bookshelf.png) | ![笔记详情](assets/screenshots/detail.png) |
+| 发现：书城搜索 | 笔记漫游 |
+|---|---|
+| <img src="https://raw.githubusercontent.com/wangjianghu/weread-dsh/main/assets/screenshots/discover.png" alt="发现页的书城搜索" width="100%"> | <img src="https://raw.githubusercontent.com/wangjianghu/weread-dsh/main/assets/screenshots/roaming.png" alt="笔记漫游" width="100%"> |
 
-| 阅读洞察 | 笔记漫游 |
-| --- | --- |
-| ![阅读洞察](assets/screenshots/insights.png) | ![笔记漫游](assets/screenshots/roaming.png) |
+| 阅读窗口内「问 DSH」 | 设置：界面集成与近期阅读注入 |
+|---|---|
+| <img src="https://raw.githubusercontent.com/wangjianghu/weread-dsh/main/assets/screenshots/ask-dsh.png" alt="阅读窗口与问 DSH" width="100%"> | <img src="https://raw.githubusercontent.com/wangjianghu/weread-dsh/main/assets/screenshots/settings-integration.png" alt="界面集成设置卡" width="100%"> |
 
-| 登录（三通道） | MCP 接入其他 Agent |
-| --- | --- |
-| ![登录](assets/screenshots/login.png) | ![MCP](assets/screenshots/mcp.png) |
--->
+| 账号管理与官方 API Key 通道 | 导出笔记卡片图片 |
+|---|---|
+| <img src="https://raw.githubusercontent.com/wangjianghu/weread-dsh/main/assets/screenshots/accounts.png" alt="账号管理" width="100%"> | <img src="https://raw.githubusercontent.com/wangjianghu/weread-dsh/main/assets/screenshots/overview.png" alt="导出笔记卡片图片" width="100%"> |
 
 ## 功能总览
 
@@ -43,7 +43,7 @@
 
 **DSH 原生体验**
 
-- 侧栏「微信读书」面板：书架 / 笔记详情 / 阅读洞察 / 笔记漫游 / 设置 五页签，全主题令牌适配明暗色
+- 侧栏「微信读书」面板：书架 / 洞察 / 漫游 / 设置 四个页签（绑定官方 API Key 后多一个「发现」页签），全主题令牌适配明暗色
 - 悬浮阅读入口：点书直接开独立单例阅读窗口（CDP 单例复用，多账号端口分区互不劫持）
 - 侧栏 KPI 胶囊（近 30 天活跃天数/笔记数）、输入框下方漫游小卡（随机划线取材）
 - 三通道登录：协议扫码 / 粘贴 Cookie / 官方 API Key；凭据镜像 macOS Keychain，文件 0600
@@ -76,7 +76,7 @@
 ## 架构
 
 - **Host**：`index.js` + `lib/*.js` —— 登录（**三通道：协议扫码 / 粘贴 Cookie / 官方 API Key**，含 wr_skey 风控刷新与 Key 营救）、同步流水线（3 并发、增量判定、冲突合并、canonical 写盘、**想法/书评补采**、重复文件清理）、文件真源索引、洞察统计、漫游抽样、**官方三计数对账**、自动同步调度、官方网关客户端（`lib/gateway.js`，api_name 分发/skill_version 握手/upgrade_info 捕获）；`/weread/api/*` JSON API + Agent 工具 `weread`。
-- **Client**：`client.js` —— 侧栏「微信读书」图标 + 主面板（书架 / 笔记详情 / 阅读洞察 / 笔记漫游 / 设置），全部 `--dsw-alias-*` 主题令牌；登录弹层三 tab；设置页含「官方通道（API Key）」卡片。
+- **Client**：`client.js` —— 侧栏「微信读书」图标 + 主面板（书架 / 洞察 / 漫游 / 设置，绑定后加「发现」），全部 `--dsw-alias-*` 主题令牌；登录弹层三 tab；设置页含「官方通道（API Key）」卡片。
 - **存储**：状态与凭据在 `~/.dsh/weread/`（secrets.json 仅本机 0600，API Key 另镜像 macOS Keychain 服务名 `dsh-weread-apikey`）；笔记真源在用户配置的输出目录（`accounts/<id>/` 账号隔离），Markdown 格式与原 VSIX 逐字节兼容。
 
 ## 与原 VSIX 的差异
@@ -110,13 +110,13 @@ dsh plugin --profile desktop add weread-dsh
 
 **Install from npm** — published as [`weread-dsh`](https://www.npmjs.com/package/weread-dsh); replace the profile name as needed.
 
-**方式三：直装（pin 到 v1.9.23 对应 tag）**
+**方式三：直装（pin 到 v1.9.24 对应 tag）**
 
 ```bash
-dsh plugin --profile desktop add "git+https://github.com/wangjianghu/weread-dsh.git#v1.9.23"
+dsh plugin --profile desktop add "git+https://github.com/wangjianghu/weread-dsh.git#v1.9.24"
 ```
 
-**Install pinned to a tag** — the command above pins the exact v1.9.23 release tag.
+**Install pinned to a tag** — the command above pins the exact v1.9.24 release tag.
 
 **方式四：自托管索引源（本仓库）** —— 在 DSH 的 **插件 → 发现 → 添加索引源** 粘贴本仓库自托管索引：
 
@@ -170,8 +170,9 @@ DSH 插件 = **一个 cordis bundle**（`package.json` 的 `dsh` 字段声明）
 - **上下文**：注册 context provider，把「近期阅读」注入每轮模型请求（这是 AI 结合的最短路径）。
 - **安装形态**：本地开发用 profile 依赖 `link:` 直连源码目录；分发包以 bundle 名（如 `@local/dsh-weread`）注册进 `dsh.profile.bundles`。
 
-## 最近更新 / What's new（v1.9.14 → v1.9.23）
+## 最近更新 / What's new（v1.9.14 → v1.9.24）
 
+- **设置页脚注：GitHub 链接与 Star 引导（v1.9.24）**：设置页最底部固定一行「版本 · GitHub · ★ 觉得好用？点个 Star」，不滚动也能看到；链接在浏览器里打开仓库页。 / **Settings footer with a GitHub link and a Star prompt (v1.9.24)**: the settings page ends with one pinned line — version · GitHub · ★ — visible without scrolling; the link opens the repository in the browser.
 - **笔记翻倍修复（v1.9.20）**：锚点功能上线前建好的笔记库，每条笔记会被存成两份（本地条数 = 2×服务端）；下一轮同步自动清理，对账提示区分「本地偏多」与「可能漏采」。 / **Duplicated-notes fix (v1.9.20)**: libraries created before note anchors stored every note twice (local = 2× server); the next sync cleans them up, and the reconcile hint now tells "local higher" from "possibly missing".
 - **「问 DSH」按书 ID 命中 + 即时同步（v1.9.19）**：见上文「AI 与 Agent 集成」。 / **Ask DSH matches by book ID and imports on demand (v1.9.19)**: see "AI 与 Agent 集成" above.
 - **官方 Skill 一键升级（v1.9.19 / v1.9.21）**：见上文「官方 API Key 通道」。 / **One-click official Skill upgrade (v1.9.19 / v1.9.21)**: see "官方 API Key 通道" above.

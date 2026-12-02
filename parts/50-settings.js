@@ -79,10 +79,24 @@ W.CSS_50 = `
 .wr-btn:focus-visible,.wr-input:focus-visible,.wr-select:focus-visible,.wr-switch:focus-visible,.wr-mini:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
 .wr-btn-danger{border-color:var(--dsw-alias-danger);color:var(--dsw-alias-danger)}
 .wr-btn-danger:hover{border-color:var(--dsw-alias-danger);color:var(--dsw-alias-danger);opacity:.85}
+/* v1.9.24：设置页脚注里的 GitHub 链接与 Star 引导——沿用脚注的弱化色，悬停才提亮。
+   链接保持行内排版（不用 inline-flex：那样整个链接会按图标的底边对基线，比两侧文字低一截），
+   标志靠自身的 vertical-align 对齐文字 */
+.wr-foot{flex:none;padding:2px 16px 8px;text-align:center} /* .wr-root 的最后一个子元素，在滚动区 .wr-body 之外——始终可见 */
+.wr-foot-sep{opacity:.7}
+.wr-foot-link{white-space:nowrap;color:inherit;text-decoration:none}
+.wr-foot-link:hover{color:var(--dsw-alias-brand-primary);text-decoration:underline}
+.wr-foot-link:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px;border-radius:3px}
+.wr-foot-star{white-space:nowrap}
 `;
 
 (() => {
   const h = W.h;
+  // v1.9.24：项目仓库——设置页脚注里的 GitHub 链接与 Star 引导都指向它
+  const REPO_URL = 'https://github.com/wangjianghu/weread-dsh';
+  // GitHub 标志（Primer Octicons `mark-github-16`，MIT）：脚注里的仓库链接只显示标志 +「GitHub」，不显示完整地址
+  const GITHUB_MARK = 'M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z';
+  const githubMark = (size = 12) => h('svg', { viewBox: '0 0 16 16', width: size, height: size, fill: 'currentColor', 'aria-hidden': 'true', style: { display: 'inline-block', verticalAlign: '-2px', marginRight: '3px' } }, h('path', { d: GITHUB_MARK }));
 
   function Toggle({ checked, onChange, label }) {
     return h('div', { className: 'wr-set-row wr-set-row--toggle' },
@@ -731,9 +745,17 @@ W.CSS_50 = `
               uninstallConfirm
                 ? h('button', { className: 'wr-btn wr-btn-danger', onClick: doUninstallCleanup }, W.t.confirmCleanup)
                 : h('button', { className: 'wr-btn', onClick: () => setUninstallConfirm(true) }, W.t.uninstallCleanBtn),
-              uninstallConfirm && h('button', { className: 'wr-btn', onClick: () => setUninstallConfirm(false) }, W.t.cancel))),
-          // v1.8.13：版本脚注——设置页一眼确认当前加载的构建（重启后核对是否已换新）
-          h('div', { className: 'wr-muted wr-small', style: { gridColumn: '1 / -1', textAlign: 'center', padding: '2px 0 6px' } },
-            `weread-dsh v${W.VERSION || '?'}`))));
+              uninstallConfirm && h('button', { className: 'wr-btn', onClick: () => setUninstallConfirm(false) }, W.t.cancel)))),
+        ), // .wr-body（滚动区）到此结束
+        // v1.8.13：版本脚注——设置页一眼确认当前加载的构建（重启后核对是否已换新）
+        // v1.9.24：脚注接上 GitHub 链接（标志 +「GitHub」，不显示完整地址）与 Star 引导——都是普通链接，在浏览器里打开仓库页
+        // 吸底（用户需求「始终在第一屏可见」）：放在滚动区 .wr-body 之外，作为 .wr-root 的最后一个子元素，
+        // 不必滚到最底就能看到；居中一行。卡片不会从它下面滚过，所以不需要底色和分隔线
+        h('div', { className: 'wr-muted wr-small wr-foot' },
+          `weread-dsh v${W.VERSION || '?'}`,
+          h('span', { className: 'wr-foot-sep' }, ' · '),
+          h('a', { className: 'wr-foot-link', href: REPO_URL, title: `${W.t.footRepoTip} · ${REPO_URL}`, target: '_blank', rel: 'noreferrer' }, githubMark(12), 'GitHub'),
+          h('span', { className: 'wr-foot-sep' }, ' · '),
+          h('a', { className: 'wr-foot-link wr-foot-star', href: REPO_URL, title: W.t.footStar, target: '_blank', rel: 'noreferrer' }, `★ ${W.t.footStar}`)));
   };
 })();
