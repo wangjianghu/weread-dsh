@@ -2,9 +2,38 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { apply } from './index.js';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import { apply as applyPlugin } from './index.js';
 import { createReaderWindow } from './lib/readerWindow.js';
 import { SKILL_VERSION } from './lib/gateway.js'; // 内置默认的官方 Skill 版本（断言不再写死版本号）
+
+// v1.9.25：冒烟绝不触碰真实登录钥匙串。生产路径在没有注入 keychainDeps 时直接跑 `/usr/bin/security`
+// （index.js 的 kcRun），而本文件多数 apply() 没有注入——在 macOS 上每跑一次 npm test 就对真实钥匙串
+// 发起 25 次调用，其中 3 次是写入（把测试 cookie 镜像进登录钥匙串）。两道防线：
+//   1. 没有自带假钥匙串的 apply()，在 macOS 上一律注入下面这个「空钥匙串」——与此前真机上的实际情形
+//      （镜像开启、钥匙串里没有测试账号）等价，只是不再落到真实钥匙串；其他平台镜像本来就按平台判定
+//      关闭，保持原样（CI 行为不变）。
+//   2. 绊线：拦下对 `/usr/bin/security` 的 execFile（index.js 以具名导入拿到它，故需 syncBuiltinESMExports
+//      让具名绑定指向这里），按「找不到条目」应答并记下；收尾时断言一次都没有发生——今后新增的 apply()
+//      忘了注入，套件会红，而不是又去动真实钥匙串。
+const realKeychainCalls = [];
+const fakeKeychainCalls = [];
+const EMPTY_KEYCHAIN = { run: (args) => { fakeKeychainCalls.push(args[0]); return null; } };
+const realExecFile = childProcess.execFile;
+childProcess.execFile = function execFile(file, ...rest) {
+  if (file !== '/usr/bin/security') return realExecFile.call(this, file, ...rest);
+  realKeychainCalls.push(Array.isArray(rest[0]) ? String(rest[0][0]) : '?');
+  const callback = typeof rest[rest.length - 1] === 'function' ? rest.pop() : null;
+  const missing = Object.assign(new Error('security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.'), { code: 44, killed: false, signal: null });
+  if (callback) { process.nextTick(() => callback(missing, '', missing.message)); return undefined; }
+  return Promise.reject(missing);
+};
+syncBuiltinESMExports();
+const apply = (c, cfg = {}) => {
+  if (cfg.keychainDeps || process.platform !== 'darwin') return applyPlugin(c, cfg);
+  return applyPlugin(c, { keychainDeps: EMPTY_KEYCHAIN, ...cfg });
+};
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wr-smoke-'));
 const outDir = path.join(tmp, 'notes');
@@ -230,6 +259,7 @@ ok(fs.readFileSync(r.payload.path, 'utf8').includes('## 本周核心'), '周报�
 // 10. 漫游会话
 r = await call('GET', '/weread/api/roaming/session');
 ok(r.status === 200 && r.payload.card, '漫游抽到卡片');
+const roamFirstKey = r.payload.card.noteKey; // v1.9.25：记下第一张卡，下面核对它的落盘记录
 ok(typeof r.payload.statsPoolSize === 'number' && r.payload.statsPoolSize >= 2, '漫游池大小');
 r = await call('POST', '/weread/api/roaming/action', { action: 'review' });
 ok(r.payload.tip && r.payload.tip.includes('已标记为已复习') && r.payload.tip.includes('1 天后再见'), '复习标记（SM-2 首复 1 天）');
@@ -237,6 +267,12 @@ r = await call('POST', '/weread/api/roaming/action', { action: 'review' });
 ok(r.payload.tip === '今日已复习', '复习当日幂等');
 r = await call('POST', '/weread/api/roaming/action', { action: 'next' });
 ok(r.payload.index >= 1, 'next 前进');
+// v1.9.25：评过分的卡翻页不计跳过（普通模式同样适用）——原先这里无条件给当前卡记 skip，skipped 变 1、skipCount 变 1
+ok(r.payload.metrics?.reviewed === 1 && r.payload.metrics?.skipped === 0, 'v1.9.25 普通模式：评分后的翻页不计跳过（reviewed 1 / skipped 0）');
+{
+  const roamMeta = JSON.parse(fs.readFileSync(path.join(tmp, 'state', 'roaming.default.meta.json'), 'utf8')).records;
+  ok(roamMeta[roamFirstKey]?.skipCount === 0 && roamMeta[roamFirstKey]?.reviewCount === 1 && Number.isFinite(roamMeta[roamFirstKey]?.lastSeenAt), 'v1.9.25 落盘：评过分的卡 skipCount 不增（离开时记的是 view）');
+}
 
 // 10.5 会话持久化：dispose（模拟插件重启）→ 同 stateDir 重新 apply → 会话续读
 const beforeRestart = r.payload;
@@ -289,6 +325,123 @@ r = await call('POST', '/weread/api/roaming/action', { action: 'review', grade: 
 ok(r.payload.tip && r.payload.tip.includes('忘记') && r.payload.tip.includes('明天'), '忘记分级（间隔重置 1 天）');
 const forgotRec = Object.values(JSON.parse(fs.readFileSync(metaFile, 'utf8')).records).find((m) => m.sm2Due > Date.now());
 ok(!!forgotRec && forgotRec.sm2Interval === 1 && forgotRec.sm2Lapses >= 1, '忘记后 SM-2 重置（interval=1，lapses+1）');
+
+// 10.7 v1.9.25 复习服务（路由层，按客户端真实调用顺序）：评分后的翻页不算跳过 / 同一卡只评一次 / 迟到的评分不落库
+{
+  const metaPath = path.join(tmp, 'state', 'roaming.default.meta.json');
+  const sessionPath = path.join(tmp, 'state', 'roaming.default.session.json');
+  const readMeta = () => JSON.parse(fs.readFileSync(metaPath, 'utf8')).records;
+  const readSession = () => JSON.parse(fs.readFileSync(sessionPath, 'utf8'));
+  // store 的解析缓存按 {mtimeMs,size} 命中：外部改写 meta 后多补一个换行让 size 必变——
+  // 粗粒度 mtime 的文件系统上同一时刻覆写不会读到旧值
+  const writeMeta = (raw) => fs.writeFileSync(metaPath, `${JSON.stringify(raw)}\n`);
+  const roam = (body) => call('POST', '/weread/api/roaming/action', body);
+
+  // 取两张卡做成到期：k1＝上一段刚「忘记」过的当前卡，k2＝meta 里另一张有漫游记录的卡；k1 到期更早，先出
+  const k1 = r.payload.card.noteKey;
+  const rawMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+  const k2 = Object.keys(rawMeta.records).find((k) => k !== k1);
+  ok(!!k2, '10.7 前置：meta 里另有一张卡的漫游记录（凑两张到期卡）');
+  rawMeta.records[k1].sm2Due = Date.now() - 5000;
+  rawMeta.records[k2].sm2Due = Date.now() - 1000;
+  writeMeta(rawMeta);
+
+  await roam({ action: 'reviewEnd' }); // 清池缓存，回普通会话
+  let q = await roam({ action: 'reviewStart' });
+  ok(q.status === 200 && q.payload.reviewMode === true && q.payload.card?.noteKey === k1 && q.payload.dueRemaining === 1,
+    `10.7 ① reviewStart：到期队列 2 张，先出到期更早的那张（出掉第一张后 dueRemaining=${q.payload.dueRemaining}）`);
+  const k1Before = readMeta()[k1];
+  const k2Before = readMeta()[k2];
+  // 客户端：评分请求带「用户此刻看到的那张卡」
+  q = await roam({ action: 'review', grade: 'good', noteKey: k1 });
+  ok(q.status === 200 && !q.payload.stale && !q.payload.alreadyRated && q.payload.tip.includes('1 天后再见'),
+    '10.7 ② review{noteKey}：正常落库（上一段「忘记」过，这次「记得」＝间隔 1 天）');
+  const k1Rated = readMeta()[k1];
+  // 客户端：评分成功后自动翻页，带「刚评的那张卡」
+  q = await roam({ action: 'next', expectNoteKey: k1 });
+  ok(q.status === 200 && q.payload.card?.noteKey === k2, '10.7 ③ next{expectNoteKey}：翻到下一张到期卡');
+  ok(q.payload.metrics.reviewed === 1 && q.payload.metrics.skipped === 0, '10.7 ③ 评分后的翻页不计跳过：reviewed 1 / skipped 0');
+  let m = readMeta();
+  ok(m[k1].skipCount === k1Before.skipCount && m[k1].reviewCount === k1Before.reviewCount + 1 && m[k1].sm2Reps === 1 && m[k1].sm2Interval === 1,
+    '10.7 ③ meta 落盘：刚评的卡 skipCount 不变、reviewCount +1、SM-2 只应用一次');
+  ok(m[k1].seenCount === k1Rated.seenCount + 1 && m[k1].lastSeenAt >= k1Rated.lastSeenAt, '10.7 ③ meta 落盘：离开评过分的卡记一次 view（seenCount +1）');
+  let sf = readSession();
+  ok(sf.metrics.reviewed === 1 && sf.metrics.skipped === 0 && Object.keys(sf.rated).join('|') === k1 && Number.isFinite(sf.rated[k1]),
+    '10.7 ③ session 落盘：metrics 与已评记录（noteKey → 评分时间戳，只有刚评的那张）');
+  // 未评分直接翻页：照旧记跳过
+  q = await roam({ action: 'next', expectNoteKey: k2 });
+  ok(q.status === 200 && q.payload.empty === true && q.payload.reason === 'review_done' && q.payload.metrics.skipped === 1 && q.payload.metrics.reviewed === 1,
+    '10.7 ④ 未评分直接翻页：照旧记跳过（skipped 1），队列走完');
+  m = readMeta();
+  ok(m[k2].skipCount === k2Before.skipCount + 1 && m[k2].reviewCount === k2Before.reviewCount, '10.7 ④ meta 落盘：未评分的卡 skipCount +1、复习计数不动');
+
+  // 双击模拟：两张卡重新做成到期 → 重开复习 → 两条评分并发，各自响应后各发一个翻页（都带着同一张卡的标识）
+  const rawAgain = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+  rawAgain.records[k1].sm2Due = Date.now() - 5000;
+  rawAgain.records[k2].sm2Due = Date.now() - 1000;
+  writeMeta(rawAgain);
+  await roam({ action: 'reviewEnd' });
+  q = await roam({ action: 'reviewStart' });
+  ok(q.status === 200 && q.payload.card?.noteKey === k1 && q.payload.dueRemaining === 1, '10.7 ⑤ 重开复习：仍是这两张到期卡（出掉第一张后剩 1 张）');
+  const k1Pre = readMeta()[k1];
+  const k2Pre = readMeta()[k2];
+  const dblClick = () => roam({ action: 'review', grade: 'good', noteKey: k1 })
+    .then((grade) => (grade.payload.reviewMode && !grade.payload.stale ? roam({ action: 'next', expectNoteKey: k1 }).then((turn) => ({ grade, turn })) : { grade, turn: null }));
+  const pair = await Promise.all([dblClick(), dblClick()]);
+  const landed = pair.filter((p) => p.grade.status === 200 && !p.grade.payload.stale && !p.grade.payload.alreadyRated);
+  const duplicated = pair.filter((p) => p.grade.payload.alreadyRated === true);
+  ok(landed.length === 1 && duplicated.length === 1 && pair.every((p) => p.grade.status === 200 && typeof p.grade.payload.tip === 'string' && p.grade.payload.tip),
+    '10.7 ⑤ 双击：两条评分只有一条落库，另一条回 alreadyRated（都是 HTTP 200）');
+  ok(pair.every((p) => p.turn && p.turn.status === 200 && p.turn.payload.card?.noteKey === k2 && p.turn.payload.index === 2),
+    '10.7 ⑤ 双击：两个翻页只前进一张——两次翻页响应的当前卡都是下一张');
+  m = readMeta(); sf = readSession();
+  ok(m[k1].reviewCount === k1Pre.reviewCount + 1 && m[k1].sm2Reps === k1Pre.sm2Reps + 1 && m[k1].sm2Interval === 6,
+    '10.7 ⑤ meta 落盘：同一卡只应用一次 SM-2（第二次「记得」＝间隔 6 天，不是再乘一次）');
+  ok(m[k2].reviewCount === k2Pre.reviewCount && m[k2].lastReviewedAt === k2Pre.lastReviewedAt, '10.7 ⑤ meta 落盘：下一张卡未被评分');
+  ok(sf.history.length === 2 && sf.history.map((c) => c.noteKey).join('|') === `${k1}|${k2}` && Object.keys(sf.rated).join('|') === k1 && sf.metrics.reviewed === 1 && sf.metrics.skipped === 0,
+    '10.7 ⑤ session 落盘：history 2 张、已评记录只有第一张、reviewed 1 / skipped 0');
+
+  // 迟到的评分：当前已在下一张（k2），请求却带着上一张（k1）的标识 → stale、不落库、meta 逐字节不变
+  const metaSnapshot = fs.readFileSync(metaPath, 'utf8');
+  q = await roam({ action: 'review', grade: 'forgot', noteKey: k1 });
+  ok(q.status === 200 && q.payload.stale === true && q.payload.alreadyRated === undefined && typeof q.payload.tip === 'string' && q.payload.tip.length > 0,
+    '10.7 ⑥ 迟到的评分：HTTP 200 + stale + 提示文案');
+  ok(q.payload.card?.noteKey === k2 && q.payload.metrics.reviewed === 1, '10.7 ⑥ 迟到的评分：快照仍是当前卡，计数不变');
+  ok(fs.readFileSync(metaPath, 'utf8') === metaSnapshot, '10.7 ⑥ 迟到的评分：meta 文件逐字节未动（不会写到下一张头上）');
+
+  // 翻页带错卡（合法标识，但不是当前卡）：不翻页、不计数
+  q = await roam({ action: 'next', expectNoteKey: 'no-such-card' });
+  ok(q.status === 200 && q.payload.card?.noteKey === k2 && q.payload.index === 2 && q.payload.empty !== true && q.payload.metrics.skipped === 0 && readMeta()[k2].skipCount === m[k2].skipCount,
+    '10.7 ⑦ next{expectNoteKey} 与当前卡不符：不翻页、不计数');
+  q = await roam({ action: 'review', grade: 'good', noteKey: 'x'.repeat(512) });
+  ok(q.status === 200 && q.payload.stale === true, '10.7 ⑦ 恰好 512 字符的 noteKey 照常当标识用（与当前卡不符 → stale）');
+  // 入参守卫：标识传了但无效 → 400（报错点名是哪个字段），不落库、不翻页——不静默当成没传，那等于把保护关掉
+  const filesBefore = [fs.readFileSync(metaPath, 'utf8'), fs.readFileSync(sessionPath, 'utf8')];
+  for (const [label, action, body, field] of [
+    ['超长 noteKey（513）', 'review', { grade: 'good', noteKey: 'x'.repeat(513) }, 'noteKey'],
+    ['空串 noteKey', 'review', { grade: 'good', noteKey: '' }, 'noteKey'],
+    ['非字符串 noteKey', 'review', { grade: 'good', noteKey: 42 }, 'noteKey'],
+    ['超长 expectNoteKey（513）', 'next', { expectNoteKey: 'x'.repeat(513) }, 'expectNoteKey'],
+    ['空串 expectNoteKey', 'next', { expectNoteKey: '' }, 'expectNoteKey'],
+    ['非字符串 expectNoteKey', 'next', { expectNoteKey: 42 }, 'expectNoteKey'],
+  ]) {
+    q = await roam({ action, ...body });
+    ok(q.status === 400 && typeof q.payload?.error === 'string' && q.payload.error.includes(field) && q.payload.card === undefined && q.payload.stale === undefined,
+      `10.7 ⑦ ${label}：400（报错点名 ${field}）`);
+  }
+  ok(fs.readFileSync(metaPath, 'utf8') === filesBefore[0] && fs.readFileSync(sessionPath, 'utf8') === filesBefore[1], '10.7 ⑦ 无效标识：meta / session 文件逐字节未动（不落库、不翻页）');
+  q = await call('GET', '/weread/api/roaming/session');
+  ok(q.status === 200 && q.payload.card?.noteKey === k2 && q.payload.index === 2, '10.7 ⑦ 无效标识之后：当前卡与位置都没变');
+  // 只有未传（undefined / null）才按旧行为
+  q = await roam({ action: 'review', grade: 'good', noteKey: null });
+  ok(q.status === 200 && q.payload.stale === undefined && q.payload.card?.noteKey === k2 && readMeta()[k2].reviewCount === k2Pre.reviewCount + 1,
+    '10.7 ⑦ noteKey 未传（null）：按当前卡落库（旧行为）');
+  q = await roam({ action: 'next', expectNoteKey: null });
+  ok(q.status === 200 && q.payload.empty === true && q.payload.reason === 'review_done' && q.payload.metrics.reviewed === 2 && q.payload.metrics.skipped === 0,
+    '10.7 ⑦ expectNoteKey 未传（null）：照常翻页（队列已走完 → review_done）；本轮 reviewed 2 / skipped 0');
+  q = await roam({ action: 'reviewEnd' });
+  ok(q.status === 200 && q.payload.reviewMode === false && !!q.payload.card, '10.7 ⑧ 结束复习，回到普通会话');
+}
 
 // 11. 工具
 let out = await tool.execute({ action: 'status' });
@@ -3443,7 +3596,7 @@ ok(r.payload.gateway && r.payload.gateway.enabled === false && r.payload.gateway
   // A) 真机形态：roots() 为空，活跃会话只在 list() 里 → 修复前失败
   {
     const m = mkAskWorld('noRoot', (f) => ({ roots: () => [], list: () => [live('sess-child-1', f)] }));
-    const dispose = apply(m.ctx, { stateDir: path.join(tmp, 'state-ask-noroot'), outputPath: path.join(tmp, 'out-ask-noroot'), apiToken: SMOKE_TOKEN, readerDeps: m.deps, keychain: false });
+    const dispose = apply(m.ctx, { stateDir: path.join(tmp, 'state-ask-noroot'), outputPath: path.join(tmp, 'out-ask-noroot'), apiToken: SMOKE_TOKEN, readerDeps: m.deps });
     try {
       // 必须经 /api/open-reader 开窗：注入守护随开窗启动，才会排空「问 DSH」队列（首版漏了这步）
       const route = m.reg.web.find((x) => x.path === '/weread');
@@ -3460,7 +3613,7 @@ ok(r.payload.gateway && r.payload.gateway.enabled === false && r.payload.gateway
   // B) 兜底顺序：roots 优先；roots 为空才回退 list()
   {
     const m = mkAskWorld('rootFirst', (f) => ({ roots: () => [live('sess-root', f)], list: () => [live('sess-child', f), live('sess-root', f)] }));
-    const dispose = apply(m.ctx, { stateDir: path.join(tmp, 'state-ask-rootfirst'), outputPath: path.join(tmp, 'out-ask-rootfirst'), apiToken: SMOKE_TOKEN, readerDeps: m.deps, keychain: false });
+    const dispose = apply(m.ctx, { stateDir: path.join(tmp, 'state-ask-rootfirst'), outputPath: path.join(tmp, 'out-ask-rootfirst'), apiToken: SMOKE_TOKEN, readerDeps: m.deps });
     try {
       // 必须经 /api/open-reader 开窗：注入守护随开窗启动，才会排空「问 DSH」队列（首版漏了这步）
       const route = m.reg.web.find((x) => x.path === '/weread');
@@ -3476,7 +3629,7 @@ ok(r.payload.gateway && r.payload.gateway.enabled === false && r.payload.gateway
   // C) 跳过已结束/无 followup 的会话，取最后一个真正可用的
   {
     const m = mkAskWorld('skipDead', (f) => ({ roots: () => [], list: () => [live('sess-dead', f, { status: 'disposed', followup: undefined }), live('sess-ok', f)] }));
-    const dispose = apply(m.ctx, { stateDir: path.join(tmp, 'state-ask-skipdead'), outputPath: path.join(tmp, 'out-ask-skipdead'), apiToken: SMOKE_TOKEN, readerDeps: m.deps, keychain: false });
+    const dispose = apply(m.ctx, { stateDir: path.join(tmp, 'state-ask-skipdead'), outputPath: path.join(tmp, 'out-ask-skipdead'), apiToken: SMOKE_TOKEN, readerDeps: m.deps });
     try {
       // 必须经 /api/open-reader 开窗：注入守护随开窗启动，才会排空「问 DSH」队列（首版漏了这步）
       const route = m.reg.web.find((x) => x.path === '/weread');
@@ -3492,7 +3645,7 @@ ok(r.payload.gateway && r.payload.gateway.enabled === false && r.payload.gateway
   // D) 真的没有任何会话 → 仍是「没有活跃的 DSH 会话」（不误报成功）
   {
     const m = mkAskWorld('none', () => ({ roots: () => [], list: () => [] }));
-    const dispose = apply(m.ctx, { stateDir: path.join(tmp, 'state-ask-none'), outputPath: path.join(tmp, 'out-ask-none'), apiToken: SMOKE_TOKEN, readerDeps: m.deps, keychain: false });
+    const dispose = apply(m.ctx, { stateDir: path.join(tmp, 'state-ask-none'), outputPath: path.join(tmp, 'out-ask-none'), apiToken: SMOKE_TOKEN, readerDeps: m.deps });
     try {
       // 必须经 /api/open-reader 开窗：注入守护随开窗启动，才会排空「问 DSH」队列（首版漏了这步）
       const route = m.reg.web.find((x) => x.path === '/weread');
@@ -3979,6 +4132,9 @@ dispose4();
   bus.dispose();
   await new Promise((r) => server.close(r));
 }
+
+// v1.9.25：全程没有一次真正走到 /usr/bin/security——假钥匙串应答过的次数一并报出（>0 说明镜像路径确实被走到）
+ok(realKeychainCalls.length === 0, `全程没有调用真实钥匙串 /usr/bin/security（假钥匙串应答 ${fakeKeychainCalls.length} 次）`);
 
 dispose4();
 fs.rmSync(tmp, { recursive: true, force: true });

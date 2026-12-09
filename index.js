@@ -421,6 +421,9 @@ export function apply(ctx, rawConfig = {}) {
     const out = {};
     if (r?.tip !== undefined) out.tip = r.tip;
     if (r?.empty) { out.empty = true; out.reason = r.reason; }
+    // v1.9.25：评分防重的两个信号透给客户端——stale＝迟到的评分（已翻到别的卡）未记录；alreadyRated＝本会话已评过分、未重复应用
+    if (r?.stale) out.stale = true;
+    if (r?.alreadyRated) out.alreadyRated = true;
     return out;
   };
   const roamingSessionView = async (accountId) => {
@@ -440,6 +443,9 @@ export function apply(ctx, rawConfig = {}) {
     }
     return roamingView(session);
   };
+  // v1.9.25：评分 / 翻页可带卡片标识（客户端当时看到的那张卡）：review → noteKey，next → expectNoteKey。
+  // 原样交给服务层校验（lib/roaming.js assertCardKey）：未传（undefined / null）按当前卡处理；
+  // 传了但无效（非字符串 / 空串 / 超长）→ 服务层抛 EINVAL_CARD_KEY，路由回 400——不静默当成没传，那等于把保护关掉。
   const roamingAction = async (action, accountId, body = {}) => {
     const key = roamingKey(accountId);
     // P2-8（对抗审查 v2）：非法 grade 直接拒绝——原版非 'forgot' 一律按 'good' 计，拼写错静默污染 SM-2 间隔
@@ -447,9 +453,9 @@ export function apply(ctx, rawConfig = {}) {
       throw new Error(`非法复习评分：${body.grade}（仅支持 good / forgot）`);
     }
     let r;
-    if (action === 'next' || action === 'skip') r = await roaming.sessionNext(key);
+    if (action === 'next' || action === 'skip') r = await roaming.sessionNext(key, { expectNoteKey: body.expectNoteKey });
     else if (action === 'prev') r = await roaming.sessionPrev(key);
-    else if (action === 'review') r = await roaming.sessionReview(key, body.grade === 'forgot' ? 'forgot' : 'good');
+    else if (action === 'review') r = await roaming.sessionReview(key, body.grade === 'forgot' ? 'forgot' : 'good', { noteKey: body.noteKey });
     else if (action === 'reviewStart') r = await roaming.startReviewSession(key);
     else if (action === 'reviewEnd') r = await roaming.reloadSession(key);
     else if (action === 'favorite' || action === 'unfavorite') r = await roaming.sessionToggleFavorite(key);
@@ -1509,7 +1515,14 @@ export function apply(ctx, rawConfig = {}) {
         }
         if (method === 'POST' && pathname === '/weread/api/roaming/action') {
           const body = await readBody(req);
-          const r = await roamingAction(body.action, store.getActiveAccountId() ?? undefined, body);
+          let r;
+          try {
+            r = await roamingAction(body.action, store.getActiveAccountId() ?? undefined, body);
+          } catch (e) {
+            // v1.9.25：卡片标识（noteKey / expectNoteKey）传了但无效 → 400（入参错误，信息里点名是哪个字段）
+            if (e?.code === 'EINVAL_CARD_KEY') return sendJson(res, 400, { error: e.message });
+            throw e;
+          }
           wsBus.broadcast('roaming', { action: body.action });
           return J(r);
         }
@@ -1967,7 +1980,7 @@ export function apply(ctx, rawConfig = {}) {
               'GET /weread/api/notes/search?q=': '全文笔记搜索（打分）',
               'GET /weread/api/insights?days=&category=&noteType=&finishedOnly=&granularity=': '阅读洞察全指标',
               'GET /weread/api/roaming/session': '漫游当前卡',
-              'POST /weread/api/roaming/action {action: next|prev|review|favorite|unfavorite|skip|openSource|refresh}': '漫游操作',
+              'POST /weread/api/roaming/action {action: next|prev|review|favorite|unfavorite|skip|openSource|refresh, grade?, noteKey?, expectNoteKey?}': '漫游操作',
               'POST /weread/api/roaming/filter {noteTypes?,favoriteOnly?,minDaysUnreviewed?}': '漫游筛选',
               'POST /weread/api/sync': '触发同步（异步，轮询 state 看 progress）',
               'POST /weread/api/login/cookie {wrVid,wrSkey}': 'Cookie 登录',

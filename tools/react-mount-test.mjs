@@ -402,4 +402,81 @@ try {
   if (!(s1a && s1b && s1c && s2 && s3 && s3b && s4 && s5 && s6a && s6b && s6c && s6e && s6f && s6g)) { console.error('✗ Skill 升级 / 对账提示存在失败项'); process.exitCode = 1; }
 } catch (e) { stateOverride = null; fetchHook = null; console.error('[Skill 升级检查崩溃]', e.stack.split('\n').slice(0, 8).join('\n')); process.exitCode = 1; }
 
+// ---------- v1.9.25：漫游评分防重 / 迟到的评分（真实 React 挂载 Roaming，桩掉 /roaming 接口） ----------
+// 验证：① 评分请求体带 noteKey（用户此刻看到的那张卡）；
+//       ② 响应回来前两个评分按钮置灰，再点（双击 / 点另一个）不重复发请求；
+//       ③ 复习模式下评分成功后自动翻页，翻页请求带 expectNoteKey；
+//       ④ 服务端回 stale（请求发出后卡已被翻走）→ 不翻页，给一条界面语言的提示，不显示服务端的 tip；
+//       ⑤ 按住 Space / X（repeat 事件）不连发评分——在按钮空闲时验证（忙标志兜不住的那种情况）。
+try {
+  const W_ = sandbox.window.__W;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const CARD_A = { noteKey: 'card-A', bookId: 'b1', bookTitle: '复习书', author: '作者', noteType: 'highlight', text: '到期卡甲', createTime: 1730000000, meta: { favorite: false, reviewCount: 1 } };
+  const CARD_B = { ...CARD_A, noteKey: 'card-B', text: '到期卡乙' };
+  const viewOf = (card, extra = {}) => ({
+    card, index: card === CARD_B ? 2 : 1, total: 2, poolSize: 2, statsPoolSize: 9,
+    metrics: { reviewed: 0, openedSource: 0, skipped: 0 }, filter: { favoriteOnly: false, minDaysUnreviewed: 7 },
+    reviewMode: true, dueCount: 2, dueRemaining: card === CARD_B ? 0 : 1, stats: { recentDailyReviews: [] }, ...extra,
+  });
+  const SERVER_TIP = '【服务端提示】这张卡已被翻走'; // 故意与字典文案不同：断言界面显示的是字典那条，不是服务端的
+  const posts = [];   // Roaming 发出的 /roaming/action 请求体（按顺序）
+  const toasts = [];  // Roaming 经 onToast 冒出来的提示（按顺序）
+  let release = null; // 挂起的评分响应：由测试决定何时放行、回什么
+  const origHook3 = fetchHook;
+  fetchHook = async (url, init) => {
+    const p = String(url).replace(/^.*?\/weread\/api/, '').split('?')[0];
+    if (p === '/roaming/session') return { ok: true, json: async () => viewOf(CARD_A) };
+    if (p === '/roaming/action') {
+      const body = JSON.parse(init.body);
+      posts.push(body);
+      if (body.action === 'review') return new Promise((resolve) => { release = (extra = {}, card = CARD_A) => resolve({ ok: true, json: async () => viewOf(card, { tip: '已标记为已复习（1 天后再见）', ...extra }) }); });
+      return { ok: true, json: async () => viewOf(CARD_B) };
+    }
+    return null;
+  };
+  let r14;
+  await act(async () => { r14 = create(React.createElement(EB, null, React.createElement(W_.Roaming, { onNavigate: () => {}, onToast: (m) => toasts.push(m) }))); await wait(60); });
+  const treeText = () => JSON.stringify(r14.toJSON?.() ?? null) ?? '';
+  const gradeBtns = () => r14.root.findAll((n2) => n2.type === 'button' && /wr-rm-(good|forgot)btn/u.test(String(n2.props.className ?? '')), { deep: true });
+  const goodBtn = () => gradeBtns().find((b) => String(b.props.className).includes('goodbtn'));
+  const forgotBtn = () => gradeBtns().find((b) => String(b.props.className).includes('forgotbtn'));
+  const click = async (el) => { await act(async () => { el.props.onClick(); await wait(10); }); };
+  const press = (key, extra = {}) => act(async () => { sandbox.window.dispatchEvent({ type: 'keydown', key, repeat: false, target: null, preventDefault() {}, ...extra }); await wait(10); });
+
+  // ① + ②：点「记得」→ 请求带 noteKey；响应未回时两个按钮置灰，再点不发
+  await click(goodBtn());
+  const s1 = posts.length === 1 && posts[0].action === 'review' && posts[0].grade === 'good' && posts[0].noteKey === 'card-A';
+  const busy = gradeBtns();
+  const s2a = busy.length === 2 && busy.every((b) => b.props.disabled === true);
+  await click(goodBtn());   // 第二击：即使绕过 disabled 直接调 onClick 也不应再发
+  await click(forgotBtn()); // 忙碌期间点另一个评分按钮同理
+  const s2 = s2a && posts.length === 1;
+  // ③：放行评分响应 → 自动翻页带 expectNoteKey → 显示下一张，按钮恢复
+  await act(async () => { release(); await wait(40); });
+  const s3 = posts.length === 2 && posts[1].action === 'next' && posts[1].expectNoteKey === 'card-A' && Object.keys(posts[1]).length === 2
+    && treeText().includes('到期卡乙') && gradeBtns().every((b) => b.props.disabled === false);
+  // ⑤：自动翻页完成、按钮恢复可用之后再发「按住」产生的 repeat 事件——此刻没有忙标志兜底，全靠 !e.repeat 拦
+  await press(' ', { repeat: true }); await press(' ', { repeat: true }); await press('x', { repeat: true });
+  const s5a = posts.length === 2;
+  // ④：松手后再按一次（非 repeat）→ 正常发评分（带当前卡的 noteKey）；这条请求被服务端拒绝（stale）→ 不翻页
+  await press(' ');
+  const s4a = posts.length === 3 && posts[2].action === 'review' && posts[2].grade === 'good' && posts[2].noteKey === 'card-B';
+  const toastsBefore = toasts.length;
+  await act(async () => { release({ stale: true, tip: SERVER_TIP }, CARD_B); await wait(40); }); // stale 响应的快照是服务端的当前卡（仍是乙）
+  const newToasts = toasts.slice(toastsBefore);
+  const s4 = s4a && posts.length === 3 && newToasts.length === 1 && newToasts[0] === W_.t.gradeStaleToast && toasts.every((t) => t !== SERVER_TIP)
+    && treeText().includes('到期卡乙') && gradeBtns().every((b) => b.props.disabled === false);
+  // ⑤（续）：stale 之后按钮同样已恢复，repeat 事件照样不发
+  await press('x', { repeat: true });
+  const s5 = s5a && posts.length === 3;
+  await act(async () => { r14.unmount(); await wait(20); });
+  fetchHook = origHook3;
+  console.log('[漫游评分 ①请求体]', s1 ? '✓ 评分请求带 noteKey（用户此刻看到的那张卡）' : `✗ 请求体不符：${JSON.stringify(posts[0])}`);
+  console.log('[漫游评分 ②防连点]', s2 ? '✓ 响应回来前两个评分按钮置灰，再点（双击 / 点另一个）不重复发请求' : `✗ 请求 ${posts.length} 条，按钮禁用态 ${busy.map((b) => b.props.disabled)}`);
+  console.log('[漫游评分 ③自动翻页]', s3 ? '✓ 复习模式评分成功后自动翻页，翻页请求带 expectNoteKey；下一张显示后按钮恢复' : `✗ 翻页请求 ${JSON.stringify(posts[1])}`);
+  console.log('[漫游评分 ④迟到评分]', s4 ? '✓ 服务端回 stale → 不翻页，给一条界面语言的提示（不显示服务端 tip），按钮恢复' : `✗ 请求 ${posts.length} 条，提示 ${JSON.stringify(newToasts)}`);
+  console.log('[漫游评分 ⑤快捷键连发]', s5 ? '✓ 按住 Space / X：repeat 事件不再发评分' : `✗ 请求 ${posts.length} 条`);
+  if (!(s1 && s2 && s3 && s4 && s5)) { console.error('✗ 漫游评分防重存在失败项'); process.exitCode = 1; }
+} catch (e) { fetchHook = null; console.error('[漫游评分检查崩溃]', e.stack.split('\n').slice(0, 8).join('\n')); process.exitCode = 1; }
+
 console.log('DONE');

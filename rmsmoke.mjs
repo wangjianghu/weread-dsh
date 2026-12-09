@@ -336,4 +336,19 @@ try {
     else { console.error(`  ✗ 缺失：${msg}`); process.exitCode = 1; }
   }
 } catch (e) { console.error('  ✗ v1.9.4 静态守卫崩溃', e.message); process.exitCode = 1; }
+
+// v1.9.25 漫游评分防重：迟到评分的提示三语在场 + 两个评分按钮都挂着 disabled（评分进行中置灰）
+try {
+  const s75 = [W.t.gradeStaleToast, W.T_EN.gradeStaleToast, W.T_ZH_TW.gradeStaleToast].join('|')
+    === '已翻到别的卡片，这次评分没有记录|The card has changed — this rating was not recorded|已翻到別的卡片，這次評分沒有記錄';
+  console.log(`[漫游评分 ①三语提示] ${s75 ? '✓ 迟到评分提示简 / 繁 / 英都在场' : '✗ ' + [W.t.gradeStaleToast, W.T_EN.gradeStaleToast, W.T_ZH_TW.gradeStaleToast].join('|')}`);
+  resetHooks();
+  const outR = W.Roaming({ onNavigate: () => {}, onToast: () => {}, __session: { ...session, reviewMode: true, dueRemaining: 2 } });
+  const gradeBtns = [];
+  const walkG = (n) => { if (!n || typeof n !== 'object') return; if (n.type === 'button' && /wr-rm-(good|forgot)btn/.test(String(n.props?.className ?? ''))) gradeBtns.push(n); for (const c of n.children ?? []) walkG(c); };
+  walkG(outR);
+  const s76 = gradeBtns.length === 2 && gradeBtns.every((b) => b.props.disabled === false && typeof b.props.onClick === 'function');
+  console.log(`[漫游评分 ②按钮] ${s76 ? '✓ 记得 / 忘记两个评分按钮都带 disabled（空闲时可点）' : `✗ 找到 ${gradeBtns.length} 个评分按钮`}`);
+  if (!(s75 && s76)) { console.error('  ✗ 漫游评分防重存在失败项'); process.exitCode = 1; }
+} catch (e) { console.error('  ✗ 漫游评分防重检查崩溃', e.message); process.exitCode = 1; }
 console.log('done');

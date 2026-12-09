@@ -110,13 +110,13 @@ dsh plugin --profile desktop add weread-dsh
 
 **Install from npm** — published as [`weread-dsh`](https://www.npmjs.com/package/weread-dsh); replace the profile name as needed.
 
-**方式三：直装（pin 到 v1.9.24 对应 tag）**
+**方式三：直装（pin 到 v1.9.25 对应 tag）**
 
 ```bash
-dsh plugin --profile desktop add "git+https://github.com/wangjianghu/weread-dsh.git#v1.9.24"
+dsh plugin --profile desktop add "git+https://github.com/wangjianghu/weread-dsh.git#v1.9.25"
 ```
 
-**Install pinned to a tag** — the command above pins the exact v1.9.24 release tag.
+**Install pinned to a tag** — the command above pins the exact v1.9.25 release tag.
 
 **方式四：自托管索引源（本仓库）** —— 在 DSH 的 **插件 → 发现 → 添加索引源** 粘贴本仓库自托管索引：
 
@@ -170,8 +170,10 @@ DSH 插件 = **一个 cordis bundle**（`package.json` 的 `dsh` 字段声明）
 - **上下文**：注册 context provider，把「近期阅读」注入每轮模型请求（这是 AI 结合的最短路径）。
 - **安装形态**：本地开发用 profile 依赖 `link:` 直连源码目录；分发包以 bundle 名（如 `@local/dsh-weread`）注册进 `dsh.profile.bundles`。
 
-## 最近更新 / What's new（v1.9.14 → v1.9.24）
+## 最近更新 / What's new（v1.9.14 → v1.9.25）
 
+- **复习评分修复（v1.9.25）**：在「今日复习」里给卡片评分后的自动翻页，不再被记成「跳过」；同一张卡同一天只记一次评分，迟到的评分（已经翻到下一张才返回）不会再记到下一张头上，界面会提示「已翻到别的卡片，这次评分没有记录」。评分进行中按钮置灰，按住 Space / X 不连发。 / **Review-rating fix (v1.9.25)**: the auto-advance after rating a card in Today's Review is no longer counted as "skipped"; a card takes one rating per day, and a late rating that lands after you have moved on no longer lands on the next card (a notice says the rating was not recorded). Buttons are disabled while a rating is in flight, and holding Space / X no longer fires repeatedly.
+- **测试不再触碰真实钥匙串（v1.9.25）**：在 macOS 上跑 `npm test` 不再调用系统 `security` 命令，测试凭据不会镜像进登录钥匙串；套件里加了一道断言守住这一点。 / **Tests no longer touch the real Keychain (v1.9.25)**: on macOS, `npm test` no longer calls the system `security` command, so test cookies are never mirrored into your login Keychain; an assertion keeps it that way.
 - **设置页脚注：GitHub 链接与 Star 引导（v1.9.24）**：设置页最底部固定一行「版本 · GitHub · ★ 觉得好用？点个 Star」，不滚动也能看到；链接在浏览器里打开仓库页。 / **Settings footer with a GitHub link and a Star prompt (v1.9.24)**: the settings page ends with one pinned line — version · GitHub · ★ — visible without scrolling; the link opens the repository in the browser.
 - **笔记翻倍修复（v1.9.20）**：锚点功能上线前建好的笔记库，每条笔记会被存成两份（本地条数 = 2×服务端）；下一轮同步自动清理，对账提示区分「本地偏多」与「可能漏采」。 / **Duplicated-notes fix (v1.9.20)**: libraries created before note anchors stored every note twice (local = 2× server); the next sync cleans them up, and the reconcile hint now tells "local higher" from "possibly missing".
 - **「问 DSH」按书 ID 命中 + 即时同步（v1.9.19）**：见上文「AI 与 Agent 集成」。 / **Ask DSH matches by book ID and imports on demand (v1.9.19)**: see "AI 与 Agent 集成" above.
@@ -211,7 +213,7 @@ Claude Code 配置样例（`~/Library/Application Support/Claude/claude_desktop_
 ## 开发与测试
 
 - **client.js 是构建产物**：业务代码在 `parts/*.js`（00-head → 90-tail 顺序拼接）。改 parts 后必须 `npm run build` 重建，**不要直接改 client.js**；`npm run check` 可校验产物与 parts 是否一致。
-- **测试**：`npm install && npm test` 串跑——`build.mjs --check`（parts→client.js 一致性）、`node --test test/`（单元测试 247 例：markdown/store/analytics/zip/sync/api/auth/gateway/wsbus/refresh/skillupgrade/callerauth/authtoken，零新依赖）、`smoke.mjs`（后端 569 断言，fake ctx 不触网）、`rmsmoke.mjs`（组件渲染 + 文案/i18n 断言）、`tools/react-mount-test.mjs`（真实 React 挂载 App/dock/侧栏 + @选书形状守卫，防面板空白类回归）、`tools/mcp-server.mjs --selftest`（MCP 全链路含异常路径）。另有 `tools/layout-repro.mjs --assert`（真实渲染设置页 + 无头 Chrome 量坐标，断言保存条对齐；依赖本机 Chrome，不进 `npm test`）。每次改动后必跑。
+- **测试**：`npm install && npm test` 串跑——`build.mjs --check`（parts→client.js 一致性）、`node --test test/`（单元测试 282 例：markdown/store/analytics/zip/sync/api/auth/gateway/wsbus/refresh/skillupgrade/callerauth/authtoken/roaming，零新依赖）、`smoke.mjs`（后端 604 断言，fake ctx 不触网，也不触碰真实钥匙串：没有自带假钥匙串的用例在 macOS 上一律注入「空钥匙串」，收尾断言全程没有调用 `/usr/bin/security`）、`rmsmoke.mjs`（组件渲染 + 文案/i18n 断言，60 项）、`tools/react-mount-test.mjs`（真实 React 挂载 App/dock/侧栏 + @选书形状守卫，防面板空白类回归，27 项）、`tools/mcp-server.mjs --selftest`（MCP 全链路含异常路径，12 项）。另有 `tools/layout-repro.mjs --assert`（真实渲染设置页 + 无头 Chrome 量坐标，断言保存条对齐；依赖本机 Chrome，不进 `npm test`）。每次改动后必跑。
 - **版本记录**：见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 发版流程

@@ -308,6 +308,7 @@
       const [burst, setBurst] = useState(0);      // 收藏粒子代次
       const [favPulse, setFavPulse] = useState(0); // 收藏脉冲动画
       const [favBusy, setFavBusy] = useState(false);
+      const [gradeBusy, setGradeBusy] = useState(false); // v1.9.25：评分进行中（记得 / 忘记置忙，一次评分只发一个请求）
       const [exportOpen, setExportOpen] = useState(false);
       const [exportTimeType, setExportTimeType] = useState('create');
       const [exportThemeId, setExportThemeId] = useState(() => (W.detectDark?.() ? 'dark' : 'white'));
@@ -330,7 +331,9 @@
         else if (!f.noteTypes || !f.noteTypes.length) setTypeSel('all');
         if (typeof f.favoriteOnly === 'boolean') setFavOnly(!!f.favoriteOnly);
         if (f.minDaysUnreviewed != null) setMinDays(f.minDaysUnreviewed);
-        if (res.tip && onToast) onToast(res.tip);
+        // v1.9.25：迟到的评分（请求发出时看到的那张卡已被翻走）——服务端不落库并回 stale，按界面语言提示一句
+        if (res.stale) { if (onToast) onToast(W.t.gradeStaleToast); }
+        else if (res.tip && onToast) onToast(res.tip);
       }, [onToast]);
 
       const load = useCallback(async () => {
@@ -352,14 +355,9 @@
         }
       }, [applySession, onToast]);
 
-      // v0.3 今日复习：开始/结束/分级（复习模式下评分后自动下一张）
+      // v0.3 今日复习：开始/结束（评分见下方 gradeCard）
       const startReview = useCallback(() => { act('reviewStart'); }, [act]);
       const endReview = useCallback(() => { act('reviewEnd'); }, [act]);
-      const gradeCard = useCallback((grade) => {
-        act('review', { grade }).then((res) => {
-          if (res && res.reviewMode) act('next');
-        });
-      }, [act]);
       const reviewMode = !!(session && session.reviewMode);
       const dueCount = (session && session.dueCount) || 0;
       const dueRemaining = (session && session.dueRemaining) || 0;
@@ -395,18 +393,25 @@
         }, 800);
       }, [act, card, fav, favBusy]);
 
-      const doReview = useCallback(() => {
-        if (!card) return;
-        if (reviewMode) { gradeCard('good'); return; }
-        // 普通模式也可直接分级（v1.0.1：SM-2 评分不依赖复习模式，冷启动即可建立曲线；当日已复过则服务端幂等提示）
-        act('review', { grade: 'good' }).then((res) => { if (res) onToast && onToast(res.tip || W.t.reviewMarked); });
-      }, [act, card, onToast, reviewMode, gradeCard]);
-
-      const doForgot = useCallback(() => {
-        if (!card) return;
-        if (reviewMode) { gradeCard('forgot'); return; }
-        act('review', { grade: 'forgot' }).then((res) => { if (res) onToast && onToast(res.tip || W.t.reviewRescheduled); });
-      }, [act, card, reviewMode, gradeCard]);
+      // v1.9.25 评分统一入口（普通 / 复习模式共用）：
+      //  ① 请求带 noteKey＝用户此刻看到的那张卡——请求迟到时（已翻到别的卡）服务端不落库、回 stale，不会再记到下一张头上；
+      //  ② 评分进行中置忙：连点 / 按住快捷键不重复提交（服务端另有会话级幂等兜底）；
+      //  ③ 复习模式下评分成功后自动翻页，翻页带 expectNoteKey：当前卡仍是刚评的那张才翻，重复的评分响应不会连翻两张。
+      const gradeCard = useCallback((grade) => {
+        if (gradeBusy || !card) return;
+        const seenKey = card.noteKey;
+        setGradeBusy(true);
+        act('review', { grade, noteKey: seenKey }).then(async (res) => {
+          try {
+            if (!res || res.stale) return; // stale：applySession 已提示，不翻页
+            if (res.reviewMode) { await act('next', { expectNoteKey: seenKey }); return; }
+            // 普通模式也可直接分级（v1.0.1：SM-2 评分不依赖复习模式，冷启动即可建立曲线；当日已复过则服务端幂等提示）
+            onToast && onToast(res.tip || (grade === 'forgot' ? W.t.reviewRescheduled : W.t.reviewMarked));
+          } finally { setGradeBusy(false); }
+        });
+      }, [act, card, gradeBusy, onToast]);
+      const doReview = useCallback(() => gradeCard('good'), [gradeCard]);
+      const doForgot = useCallback(() => gradeCard('forgot'), [gradeCard]);
 
       const doOpenSource = useCallback(() => {
         if (!card) return;
@@ -454,8 +459,8 @@
           const key = e.key.toLowerCase();
           if (e.key === 'ArrowLeft') { e.preventDefault(); prev(); }
           else if (e.key === 'ArrowRight') { e.preventDefault(); next(); }
-          else if (key === ' ') { e.preventDefault(); doReview(); }
-          else if (key === 'x') { e.preventDefault(); doForgot(); }
+          else if (key === ' ') { e.preventDefault(); if (!e.repeat) doReview(); } // v1.9.25：按住不连发评分（翻页类快捷键不受影响）
+          else if (key === 'x') { e.preventDefault(); if (!e.repeat) doForgot(); }
           else if (key === 'f') { e.preventDefault(); doFavorite(); }
           else if (key === 'o') { e.preventDefault(); doOpenSource(); }
           else if (key === 'e') { e.preventDefault(); doOpenSource(); }
@@ -632,11 +637,13 @@
                   className: 'wr-btn wr-rm-forgotbtn',
                   title: reviewMode ? W.t.forgotTipReview : W.t.forgotTipNormal,
                   onClick: doForgot,
+                  disabled: gradeBusy,
                 }, W.t.forgotBtn),
                 h('button', {
                   className: 'wr-btn wr-rm-goodbtn',
                   title: reviewMode ? W.t.rememberTipReview : W.t.rememberTipNormal,
                   onClick: doReview,
+                  disabled: gradeBusy,
                 }, !reviewMode && todayReviewed ? W.t.goodBtnDone : W.t.goodBtn)),
             h('span', { className: 'wr-rm-sep' }),
             h('button', { className: 'wr-btn', title: W.t.noteBtnTip, onClick: doOpenSource }, W.t.typeNote, ' O'),
