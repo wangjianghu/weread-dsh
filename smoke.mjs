@@ -97,14 +97,33 @@ const untilQuiet = async (valueOf, quietMs = 250, timeoutMs = 8000, stepMs = 20)
 let API_TOKEN = SMOKE_TOKEN;
 {
   const seed = await call('GET', '/weread/api/state', null, null, '');
-  ok(seed.status === 401 && seed.payload?.error === 'authentication required', '无凭据请求被拒（401，admit 拒绝 + 无 Bearer）');
+  ok(seed.status === 401 && String(seed.payload?.error).startsWith('authentication required'), '无凭据请求被拒（401，admit 拒绝 + 无 Bearer）');
+  ok(String(seed.payload?.error).includes('admit rejected: 401'), '拒绝原因带进 error 文本（admit rejected: 401——面板「加载失败：…」可直接看到）');
+  {
+    // 宿主（DSH ≥ 0.3.0-rc.2）把已准入的 owner Peer 作为第三个参数传给处理器：直接放行，
+    // 不再二次 admit（无 Bearer、admit 仍为拒绝）。形状不符/非 owner/已中止的 Peer 不采信。
+    const mkPeer = (over = {}) => {
+      const ac = new AbortController();
+      return { id: 'peer-smoke', principal: { kind: 'owner' }, signal: ac.signal, ...over };
+    };
+    const viaPeer = await call('GET', '/weread/api/state', null, null, '', mkPeer());
+    ok(viaPeer.status === 200 && viaPeer.payload.loggedIn === false, '宿主传入 owner Peer → 无 Bearer 也放行（宿主已认证）');
+    for (const [label, bad] of [
+      ['非 owner', mkPeer({ principal: { kind: 'device' } })],
+      ['已中止', (() => { const ac = new AbortController(); ac.abort(); return mkPeer({ signal: ac.signal }); })()],
+      ['形状不符', { id: 'x' }],
+    ]) {
+      const res = await call('GET', '/weread/api/state', null, null, '', bad);
+      ok(res.status === 401, `宿主 Peer ${label} → 不采信，仍 401`);
+    }
+  }
   const ep = JSON.parse(fs.readFileSync(path.join(tmp, 'state', 'endpoint.json'), 'utf8'));
   ok(ep.token === SMOKE_TOKEN, 'endpoint.json 分发自签 token（与配置一致）');
   const bad = await call('GET', '/weread/api/state', null, null, 'Bearer wrong-token-xxx');
   ok(bad.status === 401, '错误 Bearer token 被拒（401）');
 }
 
-async function call(method, pathname, body, routeOverride, bearerOverride) {
+async function call(method, pathname, body, routeOverride, bearerOverride, peer) {
   const chunks = body ? [JSON.stringify(body)] : [];
   // P0-1 伴生：路由现在强校验 loopback Host（防 DNS rebinding），伪造 req 须带真实形状的 headers。
   // v1.9.11：默认携带插件 Bearer token（种子/负面用例经 bearerOverride 控制）。
@@ -113,7 +132,7 @@ async function call(method, pathname, body, routeOverride, bearerOverride) {
   const req = { method, url: pathname, headers, on: (ev, cb) => { if (ev === 'data') for (const c of chunks) cb(c); if (ev === 'end') setTimeout(cb, 0); } };
   let status = 0; let payload = null;
   const res = { writeHead: (s) => { status = s; }, end: (txt) => { payload = txt ? JSON.parse(txt) : null; } };
-  await (routeOverride ?? route).handler(req, res);
+  await (routeOverride ?? route).handler(req, res, peer);
   return { status, payload };
 }
 

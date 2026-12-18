@@ -44,24 +44,50 @@ export function safeTokenEqual(presented, expected) {
  * cookie，经 ctx.inject(['connection']) 动态注入捕获，绝不直接读 ctx.connection——Cordis
  * 代理对未声明 inject 的服务属性访问直接抛错，?. 无法绕过）其一通过。
  * @param {{ bearerOk: (t: string) => boolean, getAdmit: () => null | ((req: any) => Promise<void>) }} deps
+*   onReject（可选）：收到拒绝原因文本（诊断用；只含状态码/异常消息，不含凭据内容）。
  * @returns {(req: any) => Promise<boolean>}
  */
-export function createCallerAuthenticated({ bearerOk, getAdmit }) {
-  return async (req) => {
+export function createCallerAuthenticated({ bearerOk, getAdmit, onReject }) {
+  // 单次调用的原因回调优先于工厂参数（路由按请求各建一个，避免并发请求串写）。
+  return async (req, onRejectCall) => {
+    const reject = (reason) => {
+      try { (onRejectCall ?? onReject)?.(reason); } catch { /* ignore */ }
+      return false;
+    };
     const authHeader = String(req.headers?.authorization || '');
     if (authHeader.startsWith('Bearer ') && bearerOk(authHeader.slice(7))) return true;
     const admit = getAdmit();
-    if (typeof admit !== 'function') return false;
+    if (typeof admit !== 'function') return reject('admit unavailable');
     // dshopen #522 复审：DSH connection.admit 拒绝时不抛异常而是返回 { rejection: 401|403 }，
     // 明确准入才返回 { peer }。必须「仅在明确准入时继续」——把 rejection 结果当成功会放行
     // 未认证请求；throw 只是兜底（await 兼容未来异步化）。
     try {
       const admission = await admit(req);
-      if (!admission || typeof admission !== 'object') return false;
-      if ('rejection' in admission) return false;
-      return admission.peer !== undefined;
-    } catch { return false; }
+      if (!admission || typeof admission !== 'object') return reject('admit returned no admission');
+      if ('rejection' in admission) return reject(`admit rejected: ${String(admission.rejection)}`);
+      if (admission.peer === undefined) return reject('admit returned no peer');
+      return true;
+    } catch (e) { return reject(`admit threw: ${String(e?.message ?? e).slice(0, 120)}`); }
   };
+}
+
+/**
+ * 宿主（DSH ≥ 0.3.0-rc.2）调用路由处理器时，把已认证的 Peer 作为第三个参数传入
+ * （webServer.register → handler(req, res, peer)）：宿主已对每个请求做完 Host/Origin 源策略
+ * 与凭据校验；只有匿名策略的路由才会不带 Peer。本函数判定该参数确为「宿主已准入的
+ * owner Peer」：形状须与 dsh-client-connection 的 Peer 一致（id 字符串、未中止的
+ * AbortSignal、principal 对象），且 principal.kind === 'owner'——与宿主自家 /api 通道
+ * 同一条线（非 owner 一律 403）。形状不符一律 false：退回插件自身的 admit/Bearer 判定
+ * （fail-closed），旧宿主（不传第三个参数）行为不变。
+ * @param {unknown} peer - 路由处理器收到的第三个参数。
+ * @returns {boolean}
+ */
+export function isAdmittedOwnerPeer(peer) {
+  if (!peer || typeof peer !== 'object') return false;
+  if (typeof peer.id !== 'string' || peer.id.length === 0) return false;
+  if (!(peer.signal instanceof AbortSignal) || peer.signal.aborted) return false;
+  const principal = peer.principal;
+  return !!principal && typeof principal === 'object' && principal.kind === 'owner';
 }
 
 
@@ -1304,10 +1330,20 @@ export function apply(ctx, rawConfig = {}) {
     } catch (e) { logOp('WARN', `weread ws 注册失败（客户端降级轮询）：${e.message}`); }
     track(() => { try { off?.(); } catch { /* ignore */ } try { wsBus.dispose(); } catch { /* ignore */ } });
   });
+  // 宿主已准入的请求（第三个参数带 owner Peer）直接放行；否则退回插件自身的
+  // Bearer / admit 判定，并把拒绝原因带进 error 文本（面板「加载失败：…」直接可见）。
+  const authorizeRouteRequest = async (req, peer) => {
+    if (isAdmittedOwnerPeer(peer)) return null;
+    let detail = '';
+    if (await callerAuthenticated(req, (reason) => { detail = reason; })) return null;
+    const admitAvailable = typeof admitFn === 'function';
+    if (!admitAvailable) return { status: 503, error: 'authentication unavailable' };
+    return { status: 401, error: detail ? `authentication required (${detail})` : 'authentication required' };
+  };
   ctx.effect(() => track(ctx.webServer.register({
     kind: 'prefix',
     path: '/weread',
-    async handler(req, res) {
+    async handler(req, res, peer) {
       try {
         // P0-1（开源前对抗审查 v3）：Host 头必须是 loopback（防 DNS rebinding——攻击域解析到
         // 127.0.0.1 时 Origin=Host=evil.com，旧的「Origin.host === Host」校验恒过）。
@@ -1334,10 +1370,8 @@ export function apply(ctx, rawConfig = {}) {
         // ctx.connection.admit（宿主签名 cookie）其一通过；均不可用/均失败 → 401（fail-closed：
         // 宿主无 connection 服务时 503，避免无认证裸奔）。此检查覆盖全部 /weread/api/* 路由，
         // 包括读取完整 API Key（/api/gateway/key）与私人笔记（notes/book/search 等）。
-        if (!(await callerAuthenticated(req))) {
-          const admitAvailable = typeof admitFn === 'function';
-          return sendJson(res, admitAvailable ? 401 : 503, { error: admitAvailable ? 'authentication required' : 'authentication unavailable' });
-        }
+        const denied = await authorizeRouteRequest(req, peer);
+        if (denied) return sendJson(res, denied.status, { error: denied.error });
         const url = new URL(req.url ?? '/', 'http://localhost');
         const pathname = url.pathname;
         const method = (req.method ?? 'GET').toUpperCase();

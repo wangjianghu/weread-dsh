@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createCallerAuthenticated } from '../index.js';
+import { createCallerAuthenticated, isAdmittedOwnerPeer } from '../index.js';
 
 const TOKEN = 'a'.repeat(64);
 const bearerOk = (t) => t === TOKEN;
@@ -81,11 +81,43 @@ describe('createCallerAuthenticated（v1.9.12）', () => {
       }
     });
 
-    test('admit 仍以异常表达失败 → 拒绝（兜底保留）', async () => {
-      const auth = createCallerAuthenticated({ bearerOk, getAdmit: () => async () => { throw new Error('x'); } });
-      assert.equal(await auth(req({})), false);
-    });
+  test('admit 仍以异常表达失败 → 拒绝（兜底保留）', async () => {
+    const auth = createCallerAuthenticated({ bearerOk, getAdmit: () => async () => { throw new Error('x'); } });
+    assert.equal(await auth(req({})), false);
   });
+
+  // 拒绝原因经 onReject 回传（面板「加载失败：…」据此显示具体原因）
+  test('onReject 收到拒绝原因（不含凭据内容）', async () => {
+    const seen = [];
+    const mk = (getAdmit) => createCallerAuthenticated({ bearerOk, getAdmit, onReject: (r) => seen.push(r) });
+    assert.equal(await mk(() => null)(req({})), false);
+    assert.equal(await mk(() => async () => ({ rejection: 403 }))(req({})), false);
+    assert.equal(await mk(() => async () => ({ peer: {} }))(req({})), true);
+    assert.equal(await mk(() => async () => ({ rejection: 401 }))(req({ authorization: `Bearer ${TOKEN}` })), true, 'Bearer 通过时不触发 onReject');
+    assert.deepEqual(seen, ['admit unavailable', 'admit rejected: 403']);
+    const thrown = [];
+    await createCallerAuthenticated({ bearerOk, getAdmit: () => async () => { throw new Error('cookie expired'); }, onReject: (r) => thrown.push(r) })(req({}));
+    assert.deepEqual(thrown, ['admit threw: cookie expired']);
+  });
+});
+
+describe('isAdmittedOwnerPeer（宿主传入的第三个参数）', () => {
+  const live = () => ({ id: 'p1', principal: { kind: 'owner' }, signal: new AbortController().signal });
+  test('owner Peer（形状与 dsh-client-connection Peer 一致）→ 采信', () => {
+    assert.equal(isAdmittedOwnerPeer(live()), true);
+  });
+  test('未传/假值/非对象 → 不采信', () => {
+    for (const v of [undefined, null, false, 0, 'peer']) assert.equal(isAdmittedOwnerPeer(v), false);
+  });
+  test('非 owner / 已中止 / 形状不符 → 不采信', () => {
+    assert.equal(isAdmittedOwnerPeer({ ...live(), principal: { kind: 'device' } }), false);
+    const ac = new AbortController(); ac.abort();
+    assert.equal(isAdmittedOwnerPeer({ ...live(), signal: ac.signal }), false);
+    assert.equal(isAdmittedOwnerPeer({ ...live(), id: '' }), false);
+    assert.equal(isAdmittedOwnerPeer({ id: 'p1', principal: { kind: 'owner' }, signal: {} }), false);
+    assert.equal(isAdmittedOwnerPeer({ id: 'p1', signal: new AbortController().signal }), false);
+  });
+});
 });
 
 describe('Cordis 代理守卫语义（回归锚点）', () => {
